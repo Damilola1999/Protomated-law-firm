@@ -1,0 +1,460 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Billing Module Documentation</title>
+  <meta name="description" content="How the Protomated Law Firm billing module works: functions, tests, design decisions and solved problems.">
+  <link rel="stylesheet" href="styles.css">
+</head>
+<body>
+
+<button class="menu-toggle" type="button" aria-expanded="false" aria-controls="sidebar">Menu</button>
+
+<div class="layout">
+
+  <nav class="sidebar" id="sidebar" aria-label="Documentation sections">
+    <h2>Billing Module</h2>
+    <ul>
+      <li><a href="#overview">1. Overview</a></li>
+      <li><a href="#how-it-works">2. How the app works</a></li>
+      <li><a href="#reference">3. Function reference</a></li>
+      <li class="sub"><a href="#ref-errors">Errors</a></li>
+      <li class="sub"><a href="#ref-constants">Constants and helpers</a></li>
+      <li class="sub"><a href="#ref-matter">Matter</a></li>
+      <li class="sub"><a href="#ref-entry">TimeEntry</a></li>
+      <li class="sub"><a href="#ref-billing">Billing</a></li>
+      <li><a href="#tests">4. Test coverage</a></li>
+      <li><a href="#decisions">5. Design decisions</a></li>
+      <li><a href="#problems">6. Problems solved</a></li>
+      <li><a href="#limits">7. Known limits</a></li>
+      <li><a href="#ai-log">8. AI use log</a></li>
+    </ul>
+  </nav>
+
+  <main>
+
+    <header>
+      <h1>Billing Module Documentation</h1>
+      <p class="subtitle">Protomated Law Firm &middot; time and billing module (<code>docs/ts/billing.ts</code>)</p>
+      <p><a class="btn primary" href="app.html">Open the working billing app &rarr;</a></p>
+    </header>
+
+    <!-- 1 ------------------------------------------------------------- -->
+    <section id="overview">
+      <h2>1. Overview</h2>
+      <p>
+        The billing module records time worked on legal matters and turns that time into invoices.
+        It is written in TypeScript and has no runtime dependencies. All money is stored as whole cents,
+        so totals never suffer from floating-point errors.
+      </p>
+
+      <dl class="card facts">
+        <dt>Source file</dt><dd><code>docs/ts/billing.ts</code></dd>
+        <dt>Tests</dt><dd><code>test/billing.test.ts</code> (24 tests, Vitest), plus 8 Part 2 regression checks in <code>test/part2-regressions.test.ts</code></dd>
+        <dt>Type check</dt><dd><code>npm run typecheck</code> (runs <code>tsc --noEmit</code>)</dd>
+        <dt>Run tests</dt><dd><code>npm test</code> (runs <code>vitest run</code>)</dd>
+      </dl>
+
+      <h3>Business rules at a glance</h3>
+      <ul>
+        <li>Time is billed in tenths of an hour (6-minute steps), rounded up per entry.</li>
+        <li>Default hourly rates: Partner $400, Associate $250, Paralegal $120. A matter can override any role's rate.</li>
+        <li>A matter is either <strong>hourly</strong> (bills time) or <strong>flat</strong> (bills one fixed fee; hours are recorded only).</li>
+        <li>An invoice covers one matter, has an optional whole-percent discount (0 to 100), and is final when created.</li>
+        <li>Invoice numbers look like <code>INV-2026-0001</code> and count up within each year of the issue date.</li>
+        <li>An entry can be on only one active invoice. Entries on an invoice cannot be changed.</li>
+        <li>A voided invoice releases its entries so they can be billed again.</li>
+      </ul>
+    </section>
+
+    <!-- 2 ------------------------------------------------------------- -->
+    <section id="how-it-works">
+      <h2>2. How the app works</h2>
+      <p>A typical billing cycle follows these steps:</p>
+      <ol class="steps">
+        <li>Create a <code>Matter</code> with an id, a name, and either hourly billing (the default) or flat billing with a flat fee in cents.</li>
+        <li>Optionally give the matter rate overrides for one or more roles.</li>
+        <li>Create <code>TimeEntry</code> records. Each has an id, a person, a role, a date (YYYY-MM-DD), minutes (whole number, at least 1), and a description (1 to 200 characters after trimming).</li>
+        <li>Call <code>Billing.invoice()</code> with the matter, the entries, an issue date, and an optional discount. It validates everything, calculates the lines and totals, assigns the next invoice number, and locks the entries.</li>
+        <li>If an invoice was issued in error, call <code>Billing.void()</code>. The invoice is marked voided, its entries are released, and it no longer counts toward billed totals.</li>
+        <li>Use <code>Billing.billedCents()</code> at any time to see the total billed to a matter from active invoices.</li>
+      </ol>
+      <div class="callout">
+        Validation happens before any state changes. If an operation fails, nothing is written: no entry is locked,
+        no invoice number is used, and no invoice is stored.
+      </div>
+    </section>
+
+    <!-- 3 ------------------------------------------------------------- -->
+    <section id="reference">
+      <h2>3. Function and class reference</h2>
+      <p>Each entry lists what the function does, its inputs, its return value, and the errors it can throw.</p>
+
+      <h3 id="ref-errors">Errors</h3>
+
+      <article class="fn">
+        <h3>ValidationError</h3>
+        <dl>
+          <dt>Purpose</dt><dd>Thrown when input data is invalid: wrong type, out of range, malformed date, unknown role, and so on.</dd>
+          <dt>Use</dt><dd>Catch it to show the user a clear message about what to fix.</dd>
+        </dl>
+      </article>
+
+      <article class="fn">
+        <h3>StateError</h3>
+        <dl>
+          <dt>Purpose</dt><dd>Thrown when an action conflicts with the current state: editing a billed entry, billing an entry twice, voiding an invoice that is already voided, or a second active invoice on a flat matter.</dd>
+        </dl>
+      </article>
+
+      <h3 id="ref-constants">Constants and helpers</h3>
+
+      <article class="fn">
+        <h3>RATES_CENTS</h3>
+        <dl>
+          <dt>Purpose</dt><dd>Default hourly rates in cents by role: Partner 40000 ($400), Associate 25000 ($250), Paralegal 12000 ($120).</dd>
+          <dt>Notes</dt><dd>Frozen with <code>Object.freeze</code>. Matter overrides take precedence over these values.</dd>
+        </dl>
+      </article>
+
+      <article class="fn">
+        <h3>isRole(value)</h3>
+        <dl>
+          <dt>Inputs</dt><dd><code>value</code> (unknown)</dd>
+          <dt>Returns</dt><dd><code>true</code> if the value is a string that is a key of <code>RATES_CENTS</code>, otherwise <code>false</code>.</dd>
+          <dt>Notes</dt><dd>Uses <code>Object.hasOwn</code>, so inherited names such as <code>"constructor"</code> are rejected.</dd>
+        </dl>
+      </article>
+
+      <article class="fn">
+        <h3>divRoundHalfUp(numerator, denominator)</h3>
+        <dl>
+          <dt>Purpose</dt><dd>Integer division that rounds halves up (0.5 goes up). This is the only rounding function in the module.</dd>
+          <dt>Inputs</dt><dd>Two non-negative integers.</dd>
+          <dt>Returns</dt><dd><code>floor((2 × numerator + denominator) / (2 × denominator))</code></dd>
+          <dt>Examples</dt><dd>(4, 10) gives 0; (5, 10) gives 1; (15, 10) gives 2.</dd>
+        </dl>
+      </article>
+
+      <article class="fn">
+        <h3>requireWholeNumber(value, name, min)</h3>
+        <dl>
+          <dt>Purpose</dt><dd>Makes sure a value is an integer that is at least <code>min</code>.</dd>
+          <dt>Inputs</dt><dd><code>value</code> (unknown), <code>name</code> (used in the error message), <code>min</code> (number).</dd>
+          <dt>Returns</dt><dd>The value, typed as a number.</dd>
+          <dt>Errors</dt><dd><code>ValidationError</code> if the value is not an integer or is below <code>min</code>.</dd>
+        </dl>
+      </article>
+
+      <article class="fn">
+        <h3>validateDate(value)</h3>
+        <dl>
+          <dt>Purpose</dt><dd>Checks that a date is a real calendar date in YYYY-MM-DD format.</dd>
+          <dt>Returns</dt><dd>The date string unchanged.</dd>
+          <dt>Errors</dt><dd><code>ValidationError</code> for the wrong format (such as 03/01/2026) or an impossible date (such as 2026-02-30). The check converts the date and back again, so impossible dates do not pass.</dd>
+        </dl>
+      </article>
+
+      <article class="fn">
+        <h3>validateDescription(value)</h3>
+        <dl>
+          <dt>Purpose</dt><dd>Trims the description and checks its length.</dd>
+          <dt>Returns</dt><dd>The trimmed description.</dd>
+          <dt>Errors</dt><dd><code>ValidationError</code> if the text is empty after trimming, or longer than 200 characters.</dd>
+        </dl>
+      </article>
+
+      <h3 id="ref-matter">Matter</h3>
+
+      <article class="fn">
+        <h3>Matter (class)</h3>
+        <dl>
+          <dt>Purpose</dt><dd>A legal matter that time is recorded against. Holds the billing type, the flat fee if any, and rate overrides.</dd>
+          <dt>Constructor input</dt><dd>An object with <code>id</code> (required), <code>name</code> (required), <code>billing</code> (<code>"hourly"</code> by default, or <code>"flat"</code>), <code>flatFeeCents</code> (required for flat matters, must be null for hourly ones), and <code>rateOverridesCents</code> (optional map from role to cents).</dd>
+          <dt>Errors</dt><dd><code>ValidationError</code> for a missing id or name, an unknown billing type, a flat matter without a fee, an hourly matter with a fee, an unknown role in the overrides, or a non-whole or zero override.</dd>
+          <dt>Notes</dt><dd>The overrides are copied, so later changes to the original object do not affect the matter.</dd>
+        </dl>
+      </article>
+
+      <article class="fn">
+        <h3>Matter.rateFor(role)</h3>
+        <dl>
+          <dt>Purpose</dt><dd>Returns the hourly rate in cents for a role on this matter.</dd>
+          <dt>Returns</dt><dd>The matter's override for that role if one exists, otherwise the default from <code>RATES_CENTS</code>.</dd>
+          <dt>Errors</dt><dd><code>ValidationError</code> if the role is not Partner, Associate, or Paralegal.</dd>
+        </dl>
+      </article>
+
+      <h3 id="ref-entry">TimeEntry</h3>
+
+      <article class="fn">
+        <h3>TimeEntry (class)</h3>
+        <dl>
+          <dt>Purpose</dt><dd>One record of time worked: who did it, on which matter, when, how long, and what was done.</dd>
+          <dt>Constructor input</dt><dd>An object with <code>id</code>, <code>matter</code> (a <code>Matter</code>), <code>person</code> (required; stored trimmed), <code>role</code>, <code>date</code>, <code>minutes</code>, and <code>description</code>.</dd>
+          <dt>Fields</dt><dd><code>id</code>, <code>matter</code>, <code>person</code>, <code>role</code>, <code>date</code>, <code>minutes</code> and <code>description</code> (the last two can change through <code>update()</code>), and <code>invoice</code> (null, or the active invoice that bills this entry).</dd>
+          <dt>Errors</dt><dd><code>ValidationError</code> for any invalid field. The role is checked against the matter, so an unknown role is rejected here too.</dd>
+        </dl>
+      </article>
+
+      <article class="fn">
+        <h3>TimeEntry.billableTenths</h3>
+        <dl>
+          <dt>Purpose</dt><dd>Billable tenths of an hour for this entry, rounded up per entry.</dd>
+          <dt>Returns</dt><dd><code>floor((minutes + 5) / 6)</code>. For example, 1 minute gives 1, 6 minutes gives 1, 7 minutes gives 2, and 60 minutes gives 10.</dd>
+        </dl>
+      </article>
+
+      <article class="fn">
+        <h3>TimeEntry.update({ minutes?, description? })</h3>
+        <dl>
+          <dt>Purpose</dt><dd>Changes the minutes and/or description of an entry that is not yet billed.</dd>
+          <dt>Returns</dt><dd>The entry itself, so calls can be chained.</dd>
+          <dt>Errors</dt><dd><code>StateError</code> if the entry is on an active invoice. <code>ValidationError</code> if the new value is invalid.</dd>
+        </dl>
+      </article>
+
+      <article class="fn">
+        <h3>Types: Invoice, InvoiceLine, InvoiceRequest</h3>
+        <dl>
+          <dt>Invoice</dt><dd><code>number</code>, <code>matter</code>, <code>issueDate</code>, <code>lines</code>, <code>entries</code>, <code>subtotalCents</code>, <code>discountPercent</code>, <code>discountCents</code>, <code>totalCents</code>, and <code>status</code> (<code>"finalized"</code> or <code>"voided"</code>).</dd>
+          <dt>InvoiceLine</dt><dd><code>description</code> and <code>amountCents</code> are always present. Hourly lines also carry <code>entryId</code>, <code>date</code>, <code>person</code>, <code>role</code>, <code>tenths</code>, and <code>rateCents</code>.</dd>
+          <dt>InvoiceRequest</dt><dd><code>matter</code>, <code>entries</code>, <code>issueDate</code> (required), and <code>discountPercent</code> (optional, default 0).</dd>
+        </dl>
+      </article>
+
+      <h3 id="ref-billing">Billing</h3>
+
+      <article class="fn">
+        <h3>Billing.invoice(request)</h3>
+        <dl>
+          <dt>Purpose</dt><dd>Creates a finalized invoice for one matter. This is the main billing operation.</dd>
+          <dt>Steps</dt><dd>
+            <ol>
+              <li>Validate the matter, issue date, discount, entry list, and entry ownership.</li>
+              <li>Check the billing rules: a flat matter may have only one active invoice; an hourly invoice needs at least one entry.</li>
+              <li>Build the lines. A flat matter gets one "Flat fee" line. An hourly matter gets one line per entry, priced at tenths × rate and rounded half up to the cent.</li>
+              <li>Sum the lines to get the subtotal.</li>
+              <li>Calculate the discount as subtotal × percent / 100, rounded half up, and the total as subtotal minus discount.</li>
+              <li>Assign the next number for the issue year.</li>
+              <li>Lock each entry by pointing its <code>invoice</code> field at this invoice.</li>
+            </ol>
+          </dd>
+          <dt>Returns</dt><dd>The new invoice.</dd>
+          <dt>Errors</dt><dd><code>ValidationError</code> for invalid input. <code>StateError</code> if an entry is already on an active invoice, or a flat matter already has an active invoice.</dd>
+          <dt>Notes</dt><dd>All validation runs before any state changes, so a failed call leaves no trace.</dd>
+        </dl>
+      </article>
+
+      <article class="fn">
+        <h3>Billing.void(invoice)</h3>
+        <dl>
+          <dt>Purpose</dt><dd>Cancels a finalized invoice so its entries can be billed again.</dd>
+          <dt>Steps</dt><dd>Sets the status to <code>"voided"</code> and clears the invoice field on each of its entries. The invoice record and its number are kept for the audit trail.</dd>
+          <dt>Errors</dt><dd><code>StateError</code> if the invoice is not finalized (for example, it is already voided).</dd>
+        </dl>
+      </article>
+
+      <article class="fn">
+        <h3>Billing.billedCents(matter)</h3>
+        <dl>
+          <dt>Purpose</dt><dd>Total billed to a matter, in cents.</dd>
+          <dt>Returns</dt><dd>The sum of <code>totalCents</code> for the matter's finalized invoices. Voided invoices are excluded.</dd>
+        </dl>
+      </article>
+
+      <article class="fn">
+        <h3>Billing.nextNumber(year) (private)</h3>
+        <dl>
+          <dt>Purpose</dt><dd>Produces the next invoice number for a year.</dd>
+          <dt>Returns</dt><dd>A string such as <code>INV-2026-0001</code>. The counter for each year only moves forward, so a voided number is never reused.</dd>
+          <dt>Notes</dt><dd>Called by <code>invoice()</code> only after validation passes, so failed requests do not use up numbers.</dd>
+        </dl>
+      </article>
+    </section>
+
+    <!-- 4 ------------------------------------------------------------- -->
+    <section id="tests">
+      <h2>4. Test coverage</h2>
+      <p>The test file has 24 tests in five groups. Each group targets a specific kind of mistake.</p>
+      <div class="table-wrap">
+        <table>
+          <thead><tr><th>Group</th><th>Tests</th><th>What it protects against</th></tr></thead>
+          <tbody>
+            <tr><td>Rounding</td><td>6</td><td>Tenth rounding, rate math, override handling, half-up rounding of lines and discounts, and <code>divRoundHalfUp</code> itself.</td></tr>
+            <tr><td>Validation</td><td>6</td><td>Bad minutes, descriptions, roles, dates, discounts, matter setup, and empty hourly invoices.</td></tr>
+            <tr><td>Flat-fee matters</td><td>3</td><td>Flat fee billed instead of hours, discount on the fee, and only one active invoice per flat matter.</td></tr>
+            <tr><td>Invoice lifecycle</td><td>5</td><td>Locked entries, no double billing, entries from another matter, voiding releases entries, and no double voiding.</td></tr>
+            <tr><td>Invoice numbers</td><td>4</td><td>Counting within a year, the New Year boundary, no reuse of voided numbers, and failed invoices not using a number.</td></tr>
+          </tbody>
+        </table>
+      </div>
+      <p>Run them with <code>npm test</code>. Check types with <code>npm run typecheck</code>.</p>
+    </section>
+
+    <!-- 5 ------------------------------------------------------------- -->
+    <section id="decisions">
+      <h2>5. Design decisions for spec gaps</h2>
+      <p>The specification left several points open. These are the decisions made and the reasoning behind them.</p>
+      <div class="table-wrap">
+        <table>
+          <thead><tr><th>Question</th><th>Decision</th><th>Why</th></tr></thead>
+          <tbody>
+            <tr><td>When does rounding happen?</td><td>Each entry's amount is rounded to the cent, half up. The subtotal is the sum of those lines.</td><td>Every line on the invoice adds up exactly to the total.</td></tr>
+            <tr><td>How is time rounded?</td><td>Per entry, up to the next tenth.</td><td>This follows the spec wording, but two 1-minute entries bill 0.2 hours. Confirm this is wanted.</td></tr>
+            <tr><td>What does a discount apply to?</td><td>The subtotal, or the flat fee for flat matters. Rounded half up.</td><td>One rule covers both billing types.</td></tr>
+            <tr><td>What about flat-fee matters?</td><td>One "Flat fee" line. Hours are still recorded and locked to the invoice. One active invoice per flat matter. Zero entries allowed.</td><td>A flat fee is a one-time charge, and it can be earned without logging time.</td></tr>
+            <tr><td>When is a rate looked up?</td><td>When the invoice is created, not when the time is logged.</td><td>Simple. If a rate changes before invoicing, unbilled entries use the new rate.</td></tr>
+            <tr><td>Is there a draft stage?</td><td>No. Invoices are final as soon as they are created.</td><td>Drafts would leave entries stuck on drafts that never get finalized.</td></tr>
+            <tr><td>What happens when an invoice is voided?</td><td>It keeps its record and number, is marked voided, is excluded from billed totals, and its entries are released.</td><td>The audit trail stays complete.</td></tr>
+            <tr><td>How is the invoice year chosen?</td><td>From the issue date, not the work date. A December 31 entry invoiced on January 2 gets INV-2027-…. The issue date is required.</td><td>It avoids guessing today's date and makes New Year behavior explicit.</td></tr>
+            <tr><td>Are invoice numbers reused?</td><td>Never. Numbers are assigned only after a successful invoice, so failed attempts leave no gap, but voiding does.</td><td>Sequential numbers stay unique and auditable.</td></tr>
+            <tr><td>Are discounts fractional?</td><td>No. Whole percents only (0 to 100).</td><td>Keeps all calculations in integers.</td></tr>
+          </tbody>
+        </table>
+      </div>
+    </section>
+
+    <!-- 6 ------------------------------------------------------------- -->
+    <section id="problems">
+      <h2>6. Problems solved and their solutions</h2>
+      <p>Problems encountered while building and setting up the module, with the cause and the fix for each.</p>
+      <div class="table-wrap">
+        <table>
+          <thead><tr><th>Problem</th><th>Cause</th><th>Solution</th></tr></thead>
+          <tbody>
+            <tr><td>Money totals could be off by a cent.</td><td>Dollar amounts stored as floating-point numbers.</td><td>Store all money as integer cents. Round only once, with <code>divRoundHalfUp</code>.</td></tr>
+            <tr><td>Half-cent amounts were ambiguous.</td><td>The spec did not say how to round 0.5 of a cent.</td><td>Round half up everywhere. Tests cover 333.5 to 334 and 502.5 to 503.</td></tr>
+            <tr><td>Tenths needed rounding up without floats.</td><td><code>Math.ceil</code> on division is error-prone with fractions.</td><td>Use integer arithmetic: <code>floor((minutes + 5) / 6)</code>. Tests cover 1, 6, 7, 60 and 61 minutes.</td></tr>
+            <tr><td>A failed invoice used up an invoice number.</td><td>The number was assigned before validation finished.</td><td>Validate everything first, then assign the number last. A test covers this.</td></tr>
+            <tr><td>Voiding an invoice could let its number be reused.</td><td>A naive counter could go backward.</td><td>The counter only moves forward. Voided numbers leave gaps by design.</td></tr>
+            <tr><td>Invoice numbers were unclear near New Year.</td><td>The spec did not say which year to use.</td><td>Use the issue date's year and require the issue date. Tests cover December 31 and January 2.</td></tr>
+            <tr><td>The same entry could be billed twice.</td><td>Nothing linked an entry to an invoice.</td><td>Each entry stores its active invoice. Creating an invoice rejects any entry that already has one.</td></tr>
+            <tr><td>Billed entries could be edited.</td><td>No guard on changes.</td><td><code>update()</code> throws <code>StateError</code> when the entry has an active invoice.</td></tr>
+            <tr><td>A flat-fee matter could be billed repeatedly.</td><td>No rule for flat matters.</td><td>Only one active invoice is allowed per flat matter. Voiding it allows a new one.</td></tr>
+            <tr><td>Impossible dates such as 2026-02-30 were accepted.</td><td>A format check alone does not check the calendar.</td><td>Convert the date and check that it converts back to the same string.</td></tr>
+            <tr><td>A role such as "constructor" passed the rate lookup.</td><td>Plain object lookups also find inherited properties.</td><td>Use <code>Object.hasOwn</code> for role checks.</td></tr>
+            <tr><td>TypeScript types disappear at runtime, so JavaScript callers could pass bad data.</td><td>Type annotations are not enforced when code runs.</td><td>Keep runtime checks in constructors and methods, in addition to the TypeScript types.</td></tr>
+            <tr><td>Tests that check invalid input failed to compile in strict TypeScript.</td><td>Deliberately wrong values do not match the declared types.</td><td>Added a <code>bad()</code> helper in the tests that makes the cast explicit.</td></tr>
+            <tr><td>npm install took about four minutes and went past the shell's two-minute limit.</td><td>Installing TypeScript, Vitest and type definitions downloads many packages.</td><td>Re-ran with a longer timeout. The install completed with 40 packages and no vulnerabilities.</td></tr>
+            <tr><td>The project's source file did not match the verified version and would not compile.</td><td>Typos and misplaced code in the working copy (<code>flatFeecents</code>, <code>validateDescrition</code>, <code>requireWholenumber</code>, <code>issuesDate</code>, <code>liasted</code>, and code outside its function).</td><td>Restored the verified version. The previous file was backed up outside the project. Type check and all 24 tests pass.</td></tr>
+            <tr><td>The test file was reformatted by an editor.</td><td>Automatic formatting changed the layout.</td><td>Re-ran the suite. All 24 tests still pass. Assertions were not compared line by line.</td></tr>
+          </tbody>
+        </table>
+      </div>
+    </section>
+
+    <!-- 7 ------------------------------------------------------------- -->
+    <section id="limits">
+      <h2>7. Known limits and follow-up decisions</h2>
+      <ul>
+        <li>Time rounding is per entry. Confirm that the firm wants this rather than rounding per day or per matter.</li>
+        <li>Rates are read when an invoice is created. A later rate change affects entries that are not yet billed.</li>
+        <li>There is no upper limit on minutes per entry, and no check that dates fall within a matter's active period. The spec mentions neither.</li>
+        <li>Invoices are stored in memory only. Persistence is not part of this module.</li>
+        <li>The flat-fee rule and invoice numbering are kept per <code>Billing</code> instance, not per ledger. Two instances can issue two active invoices on one flat matter, and both can number an invoice <code>INV-2026-0001</code>. The browser app uses one instance, so it is not affected. No test covers this yet.</li>
+        <li>The module has no concept of payments, so billed totals are not the same as amounts collected.</li>
+      </ul>
+    </section>
+
+    <!-- 8 ------------------------------------------------------------- -->
+    <section id="ai-log">
+      <h2>8. AI use log</h2>
+      <p>
+        This section records how AI assistance was used on the billing module, what it got wrong, and what was changed
+        as a result. Items marked <strong>[TO FILL IN]</strong> need the author's own records. The repository does not contain them.
+      </p>
+
+      <h3>8.1 Prompts given to the AI, and where AI was used</h3>
+      <div class="callout">
+        <strong>[TO FILL IN]</strong> Paste every prompt given to the AI, in order, with its date. These are not stored in the repository and cannot be recovered from it.
+      </div>
+      <p>Files in this repository that involve AI work, as far as the repository shows:</p>
+      <ul>
+        <li><code>docs/ai-code-review.md</code>: a review of an AI-written TypeScript sketch of the time and invoice classes. The sketch itself is not in the repository.</li>
+        <li><code>docs/ts/billing.ts</code>, <code>docs/ts/app.ts</code>, <code>docs/app.html</code>, <code>test/billing.test.ts</code> and this page: the repository does not record which parts were written or edited with AI. <strong>[TO FILL IN]</strong> Confirm for each file.</li>
+      </ul>
+
+      <h3>8.2 Key step: the AI's raw output</h3>
+      <div class="callout">
+        <strong>[TO FILL IN]</strong> Paste the AI's raw output for the time and invoice classes, or link to the chat. The review in <code>docs/ai-code-review.md</code> records the problems found in it, but the output itself is not in the repository.
+      </div>
+
+      <h3>8.3 What was kept, changed, dropped and added</h3>
+      <p>The comparison is between the AI sketch, as described in <code>docs/ai-code-review.md</code>, and the current <code>docs/ts/billing.ts</code>.</p>
+      <div class="table-wrap">
+        <table>
+          <thead><tr><th>Action</th><th>What</th><th>Why</th></tr></thead>
+          <tbody>
+            <tr><td>Kept</td><td>Class-based design with time entries, invoices and a rate table by role. Now <code>TimeEntry</code>, <code>Billing</code>, <code>Matter</code> and <code>RATES_CENTS</code>.</td><td>The overall shape was sound. Only the details were wrong.</td></tr>
+            <tr><td>Changed</td><td><code>Invoice.entries</code> was a <code>static</code> list shared by every invoice.</td><td>One client's invoice could include another client's time. The file now has no <code>static</code> fields.</td></tr>
+            <tr><td>Changed</td><td>Time was rounded with <code>toFixed(1)</code>, so a 1-minute entry billed $0.</td><td>The spec says round up in 6-minute steps. Now <code>floor((minutes + 5) / 6)</code> in integers.</td></tr>
+            <tr><td>Changed</td><td>Money was stored as floating-point dollars and rounded with <code>toFixed(2)</code>.</td><td>Half-cent amounts can round the wrong way. Money is now integer cents, with one rounding function, <code>divRoundHalfUp</code>.</td></tr>
+            <tr><td>Changed</td><td>Role was a plain string. An unknown role gave <code>NaN</code> without an error.</td><td>A <code>Role</code> type plus a runtime check that throws a <code>ValidationError</code> naming the allowed roles.</td></tr>
+            <tr><td>Changed</td><td>One global rate table, with no per-client rates.</td><td>Matters can now override the rate for any role.</td></tr>
+            <tr><td>Changed</td><td>Billed entries could still be edited, and nothing stopped an entry being billed twice.</td><td>Each entry records its active invoice. <code>update()</code> throws a <code>StateError</code> for a billed entry.</td></tr>
+            <tr><td>Dropped</td><td><code>toFixed</code> for any money arithmetic.</td><td>Replaced by integer arithmetic throughout.</td></tr>
+            <tr><td>Dropped</td><td>Silent <code>NaN</code> in totals.</td><td>Invalid input now throws before any state changes.</td></tr>
+            <tr><td>Added</td><td>Invoice numbers (<code>INV-YYYY-NNNN</code>), a finalized or voided status, and <code>void()</code>.</td><td>The spec's lifecycle rules. Missing from the sketch.</td></tr>
+            <tr><td>Added</td><td>Flat-fee matters, and matter-level rate overrides.</td><td>Spec rules 4 and 5. Missing from the sketch.</td></tr>
+            <tr><td>Added</td><td>Input validation: whole minutes of at least 1, descriptions of 1 to 200 characters, real calendar dates, discounts of 0 to 100.</td><td>Bad input was accepted silently in the sketch.</td></tr>
+            <tr><td>Added</td><td>24 Vitest tests, a <code>tsc --noEmit</code> type check, the browser app, and this page.</td><td>The sketch had no tests and no check against the spec's numbered rules.</td></tr>
+          </tbody>
+        </table>
+      </div>
+
+      <h3>8.4 Where the AI got it wrong, missed something, or invented something</h3>
+      <div class="table-wrap">
+        <table>
+          <thead><tr><th>#</th><th>What went wrong</th><th>How it was found</th><th>Status</th></tr></thead>
+          <tbody>
+            <tr><td>1</td><td>Invoices shared one static entries list, so one client's invoice could include another client's time.</td><td>Reproduced in plain JavaScript (recorded in <code>docs/ai-code-review.md</code>). The sketch is not in the repository, so it was not re-run here.</td><td>Fixed. <code>billing.ts</code> has no <code>static</code> fields.</td></tr>
+            <tr><td>2</td><td>Rounding used <code>toFixed(1)</code>. A 1-minute entry billed $0, and the spec says round up in 6-minute steps.</td><td>Reproduced in <code>docs/ai-code-review.md</code>.</td><td>Fixed. Tests cover 1, 6, 7, 60 and 61 minutes.</td></tr>
+            <tr><td>3</td><td>No invoice lifecycle. There were no invoice numbers and no void, and an entry could be billed on several invoices.</td><td>Checked against the spec's rules 7 to 9 in <code>docs/ai-code-review.md</code>.</td><td>Fixed. Five lifecycle tests.</td></tr>
+            <tr><td>4</td><td>An unknown role gave <code>NaN</code> totals with no error.</td><td>Reproduced in <code>docs/ai-code-review.md</code>.</td><td>Fixed. Role is typed and checked at runtime. A test rejects <code>"Intern"</code>.</td></tr>
+            <tr><td>5</td><td>This page named the module as <code>src/billing.ts</code>. No such file exists. The module is at <code>docs/ts/billing.ts</code>.</td><td>Checked against the file tree during this update.</td><td>Fixed on this page.</td></tr>
+            <tr><td>6</td><td>An assumption the spec does not settle: time is rounded per entry, so two 1-minute entries bill 0.2 hours.</td><td>Reviewed against the code during this update. The page already flags it in section 5.</td><td>Open. Needs confirmation from the firm.</td></tr>
+            <tr><td>7</td><td>The working copy once had typos and code outside its function, so it would not compile (see section 6). The repository does not record whether the AI caused this.</td><td>Searched the current code for each misspelling in the list.</td><td>Restored. None of the misspellings is present now.</td></tr>
+          </tbody>
+        </table>
+      </div>
+
+      <h3>8.5 How these answers were checked</h3>
+      <ul>
+        <li><code>npm test</code>: 32 of 32 tests pass. That is the 24 in <code>billing.test.ts</code> (the groups match section 4) and 8 Part 2 regression checks. Breaking the rounding rule or removing the matter check makes the suite fail, which was checked on a scratch copy.</li>
+        <li><code>npm run typecheck</code>: passes with no errors. This includes <code>docs/ts</code>, so the browser app's TypeScript is checked as well.</li>
+        <li>Searched <code>docs/ts</code> and <code>test</code> for <code>static</code>, <code>toFixed</code> and the listed misspellings. None found.</li>
+        <li>Ran short scripts against the current code: a 1-minute entry gives 1 tenth, a flat-fee invoice with no entries is allowed, a second active invoice on a flat-fee matter is rejected, and an impossible date is rejected.</li>
+        <li><strong>Not checked:</strong> the browser app (<code>docs/app.html</code>) was not opened in a browser. It needs an HTTP server and internet access to load Sucrase from a CDN.</li>
+        <li><strong>Not checked:</strong> the Word document <code>docs/Billing-Module-Documentation.docx</code> was not compared with this page. <code>docs/~$lling-Module-Documentation.docx</code> is a Word lock file and can be deleted.</li>
+      </ul>
+    </section>
+
+    <footer>
+      Billing Module Documentation &middot; static page, no build step required.
+    </footer>
+
+  </main>
+</div>
+
+<script>
+  // Mobile menu toggle only. The page works without this script.
+  (function () {
+    var btn = document.querySelector(".menu-toggle");
+    var nav = document.getElementById("sidebar");
+    if (!btn || !nav) return;
+    btn.addEventListener("click", function () {
+      var open = nav.classList.toggle("open");
+      btn.setAttribute("aria-expanded", String(open));
+    });
+    nav.addEventListener("click", function (e) {
+      if (e.target.tagName === "A") {
+        nav.classList.remove("open");
+        btn.setAttribute("aria-expanded", "false");
+      }
+    });
+  })();
+</script>
+</body>
+</html>

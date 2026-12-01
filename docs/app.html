@@ -1,0 +1,185 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Billing App</title>
+  <meta name="description" content="Working time and billing app for Protomated Law Firm: matters, time entries, invoices.">
+  <link rel="stylesheet" href="styles.css">
+  <link rel="stylesheet" href="app.css">
+</head>
+<body>
+
+<div class="app">
+
+  <header class="app-header">
+    <div>
+      <h1>Billing</h1>
+      <p class="subtitle">Protomated Law Firm &middot; matters, time, and invoices</p>
+    </div>
+    <a class="btn secondary" href="index.html">Documentation</a>
+  </header>
+
+  <p class="note">
+    Data is kept in this browser tab only. Reloading the page clears it.
+  </p>
+
+  <div id="message" class="message" hidden role="status" aria-live="polite"></div>
+
+  <section class="cards" aria-label="Summary">
+    <div class="card stat"><span class="label">Billed to date</span><strong id="summary-billed">$0.00</strong></div>
+    <div class="card stat"><span class="label">Unbilled entries</span><strong id="summary-unbilled">0</strong></div>
+    <div class="card stat"><span class="label">Active invoices</span><strong id="summary-invoices">0</strong></div>
+  </section>
+
+  <!-- Matters -->
+  <section class="panel" id="matters">
+    <h2>1. Matters</h2>
+    <form id="matter-form" class="form-grid">
+      <label>Matter name
+        <input name="name" required placeholder="Smith v. Jones">
+      </label>
+      <label>Billing
+        <select id="matter-billing" name="billing">
+          <option value="hourly">Hourly</option>
+          <option value="flat">Flat fee</option>
+        </select>
+      </label>
+      <label id="flat-fee-field" hidden>Flat fee ($)
+        <input name="flatFee" inputmode="decimal" placeholder="500.00">
+      </label>
+      <fieldset class="span-2">
+        <legend>Rate overrides, $ per hour (optional)</legend>
+        <div class="rates">
+          <label>Partner <input name="rate-Partner" inputmode="decimal" placeholder="400"></label>
+          <label>Associate <input name="rate-Associate" inputmode="decimal" placeholder="250"></label>
+          <label>Paralegal <input name="rate-Paralegal" inputmode="decimal" placeholder="120"></label>
+        </div>
+      </fieldset>
+      <div class="actions span-2">
+        <button class="btn primary" type="submit">Add matter</button>
+      </div>
+    </form>
+
+    <div class="table-wrap">
+      <table>
+        <thead><tr><th>Matter</th><th>Billing</th><th>Unbilled entries</th><th>Billed to date</th></tr></thead>
+        <tbody id="matters-body"></tbody>
+      </table>
+    </div>
+  </section>
+
+  <!-- Time entries -->
+  <section class="panel" id="entries">
+    <h2>2. Time entries</h2>
+    <form id="entry-form" class="form-grid">
+      <label>Matter
+        <select id="entry-matter" name="matter" required></select>
+      </label>
+      <label>Person
+        <input name="person" required placeholder="Ada Lovelace">
+      </label>
+      <label>Role
+        <select name="role" required>
+          <option value="Partner">Partner</option>
+          <option value="Associate">Associate</option>
+          <option value="Paralegal">Paralegal</option>
+        </select>
+      </label>
+      <label>Date
+        <input type="date" name="date" required>
+      </label>
+      <label>Minutes
+        <input type="number" name="minutes" min="1" step="1" required placeholder="30">
+      </label>
+      <label class="span-2">Description (up to 200 characters)
+        <textarea name="description" rows="2" maxlength="200" required placeholder="Drafted motion to dismiss"></textarea>
+      </label>
+      <div class="actions span-2">
+        <button class="btn primary" type="submit">Log time</button>
+      </div>
+    </form>
+
+    <div class="table-wrap">
+      <table>
+        <thead><tr><th>Date</th><th>Matter</th><th>Person</th><th>Role</th><th>Time</th><th>Description</th><th>Status</th><th></th></tr></thead>
+        <tbody id="entries-body"></tbody>
+      </table>
+    </div>
+  </section>
+
+  <!-- Invoices -->
+  <section class="panel" id="invoices">
+    <h2>3. Invoices</h2>
+    <form id="invoice-form" class="form-grid">
+      <label>Matter
+        <select id="invoice-matter" name="matter" required></select>
+      </label>
+      <label>Issue date
+        <input type="date" name="issueDate" required>
+      </label>
+      <label>Discount (%)
+        <input type="number" name="discount" min="0" max="100" step="1" placeholder="0">
+      </label>
+      <fieldset class="span-2">
+        <legend>Entries to bill (hourly matters need at least one)</legend>
+        <div id="invoice-entries" class="choices"></div>
+      </fieldset>
+      <div class="actions span-2">
+        <button class="btn primary" type="submit">Create invoice</button>
+      </div>
+    </form>
+
+    <div class="table-wrap">
+      <table>
+        <thead><tr><th>Invoice</th><th>Matter</th><th>Issued</th><th>Subtotal</th><th>Discount</th><th>Total</th><th>Status</th><th></th></tr></thead>
+        <tbody id="invoices-body"></tbody>
+      </table>
+    </div>
+  </section>
+
+  <footer>
+    Rules follow the billing spec: time billed in tenths of an hour, rounded up per entry; money rounded to the cent, half up.
+  </footer>
+
+</div>
+
+<script>
+  // The page runs TypeScript directly: it fetches ts/billing.ts and ts/app.ts, strips the
+  // types in the browser with Sucrase, and loads the results as modules. No .js files are kept.
+  (function () {
+    var box = document.getElementById("message");
+
+    function fail(err) {
+      box.textContent = "The app could not start: " + (err && err.message ? err.message : err);
+      box.className = "message error";
+      box.hidden = false;
+    }
+
+    function compile(sucrase, file) {
+      return fetch(file, { cache: "no-cache" }).then(function (res) {
+        if (!res.ok) throw new Error("could not load " + file + " (" + res.status + ")");
+        return res.text();
+      }).then(function (source) {
+        return sucrase.transform(source, { transforms: ["typescript"] }).code;
+      });
+    }
+
+    function asModuleUrl(code) {
+      return URL.createObjectURL(new Blob([code], { type: "text/javascript" }));
+    }
+
+    import("https://cdn.jsdelivr.net/npm/sucrase@3.35.0/+esm").then(function (sucrase) {
+      return compile(sucrase, "ts/billing.ts").then(function (billingCode) {
+        var billingUrl = asModuleUrl(billingCode);
+        return compile(sucrase, "ts/app.ts").then(function (appCode) {
+          // app.ts imports "./billing.js"; point that import at the compiled billing module.
+          var rewritten = appCode.split('"./billing.js"').join(JSON.stringify(billingUrl));
+          return import(asModuleUrl(rewritten));
+        });
+      });
+    }).catch(fail);
+  })();
+</script>
+</body>
+</html>
